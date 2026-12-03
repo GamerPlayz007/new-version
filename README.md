@@ -49,3 +49,9 @@ js/sfx.js           synthesized sound effects (Web Audio)
 ```
 
 The online count, lobby players, chat chatter and season board rivals are simulated. There's no backend yet.
+
+## Deploy
+
+**Render:** New → Blueprint → pick this repo. `render.yaml` sets it up as a free static site with no build step.
+
+**Railway:** New Project → Deploy from GitHub repo → pick this repo. Railway detects `package.json` and runs `npm start` (the `serve` static server on `$PORT`). Then open Settings → Networking → Generate Domain.

@@ -1,144 +1,42 @@
-// GRIDLOCK: CITY OPS — wave shooter in a night city. Hitscan rifle vs. sentinel drones.
+// GRIDLOCK: CITY OPS — wave shooter. Two maps, two weapons, grenades, five drone types and a boss every fifth wave.
 import * as THREE from 'three';
 import { store, callsign } from '../store.js';
 import { sfx } from '../sfx.js';
-import { makeRenderer, el, menu, keyInput, touchPad, disposeScene, canvasTex, skyDome, isTouch } from './common.js';
+import { makeRenderer, el, menu, keyInput, touchPad, disposeScene, isTouch } from './common.js';
+import { MAPS, buildMap, CELL, BOUND } from './fps-maps.js';
 
-const CELL = 60, BLOCK = 44, HALF = 3; // 7x7 blocks, centre block is the plaza
-const BOUND = (HALF + 0.5) * CELL + 6;
 const EYE = 1.65, RAD = 0.45;
 const TYPES = {
   scout: { hp: 50, speed: 12, r: 0.6, cd: 1.5, dmg: 6, pts: 100, color: 0x5dffb0, range: 13, bolt: 38 },
   sentinel: { hp: 100, speed: 7.5, r: 0.85, cd: 1.3, dmg: 9, pts: 150, color: 0xff4f5e, range: 18, bolt: 32 },
+  darter: { hp: 35, speed: 19, r: 0.5, cd: 99, dmg: 22, pts: 140, color: 0xff4fd8, range: 0, bolt: 0, kamikaze: true },
   heavy: { hp: 320, speed: 4.2, r: 1.35, cd: 2.1, dmg: 12, pts: 400, color: 0xffd23f, range: 24, bolt: 26, spread: 3 },
+  warden: { hp: 2200, speed: 3.2, r: 2.6, cd: 2.4, dmg: 10, pts: 3000, color: 0xb98cff, range: 30, bolt: 30, spread: 9, boss: true },
 };
+const WEAPONS = {
+  arc: { name: 'Arc Rifle', mag: 30, rate: 0.095, dmg: 25, reload: 1.5, kick: 0.02 },
+  rail: { name: 'Rail Lance', mag: 5, rate: 0.85, dmg: 150, reload: 2.1, kick: 0.09, pierce: true },
+};
+const MAX_NADES = 3, NADE_R = 9;
 
 export function start(host, api) {
   const renderer = makeRenderer(host);
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x0b1250, 0.0085);
-  scene.add(skyDome('#01020f', '#0b1a7a', '#ff4f5e'));
-  const cam = new THREE.PerspectiveCamera(75, 1, 0.05, 1500);
+  const cam = new THREE.PerspectiveCamera(75, 1, 0.05, 1600);
   scene.add(cam);
-  scene.add(new THREE.HemisphereLight(0x7c90ff, 0x2a1440, 1.15));
+  const hemi = new THREE.HemisphereLight(0x7c90ff, 0x2a1440, 1.15); scene.add(hemi);
   const moon = new THREE.DirectionalLight(0xbfc8ff, 0.7); moon.position.set(60, 140, -40); scene.add(moon);
 
-  // ---------- city ----------
-  const boxes = []; // {x0,x1,z0,z1,h,cover}
-  const facades = [0, 1, 2, 3].map(v => canvasTex(128, 256, (x, w, h) => {
-    x.fillStyle = '#0a0d2a'; x.fillRect(0, 0, w, h);
-    const cols = ['#ffd9a0', '#9fe9ff', '#ff8fa0', '#ffd23f'];
-    for (let r = 0; r < 16; r++) for (let c = 0; c < 8; c++) {
-      const lit = Math.random() < 0.3 + v * 0.06;
-      x.fillStyle = lit ? cols[(v + (Math.random() < 0.2 ? 1 : 0)) % 4] : '#10163a';
-      x.globalAlpha = lit ? 0.55 + Math.random() * 0.45 : 1;
-      x.fillRect(c * 16 + 3, r * 16 + 4, 10, 9);
-    }
-    x.globalAlpha = 1;
-  }, { repeat: true }));
-  const sideMats = facades.map(t => new THREE.MeshStandardMaterial({ color: 0x8890c0, map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.85, roughness: 0.7, metalness: 0.2 }));
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x0b0f33, roughness: 0.9 });
-  const coverMat = new THREE.MeshStandardMaterial({ color: 0x1b2160, roughness: 0.6, metalness: 0.4, emissive: 0x050826 });
-  const coverEdge = new THREE.LineBasicMaterial({ color: 0xffd23f });
-
-  function building(cx, cz, w, d, h) {
-    const g = new THREE.BoxGeometry(w, h, d);
-    const uv = g.attributes.uv;
-    // faces: 0..3 +x, 4..7 -x, 8..15 roof/floor, 16..23 +-z — scale UVs so windows keep their size
-    for (let i = 0; i < 24; i++) {
-      const face = Math.floor(i / 4);
-      if (face === 2 || face === 3) continue;
-      const sx = face < 2 ? d / 10 : w / 10;
-      uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * h / 12);
-    }
-    g.clearGroups(); g.addGroup(0, 12, 0); g.addGroup(12, 12, 1); g.addGroup(24, 12, 0);
-    const m = new THREE.Mesh(g, [sideMats[Math.floor(Math.random() * 4)], roofMat]);
-    m.position.set(cx, h / 2, cz); scene.add(m);
-    boxes.push({ x0: cx - w / 2, x1: cx + w / 2, z0: cz - d / 2, z1: cz + d / 2, h });
-    // rooftop beacon on tall ones
-    if (h > 45) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.6, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4f5e })); b.position.set(cx, h + 1, cz); scene.add(b); beacons.push(b); }
-    return m;
+  // ---------- map ----------
+  let mapId = MAPS[store.get('fpsMap')] ? store.get('fpsMap') : 'sector7';
+  let map = null, boxes = [], ints = [];
+  function loadMap(id) {
+    if (map) { scene.remove(map.group); map.group.traverse(o => { o.geometry?.dispose(); const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : []; ms.forEach(m => { m.map?.dispose(); m.dispose(); }); }); }
+    mapId = id; map = buildMap(id); boxes = map.boxes; ints = map.ints;
+    scene.add(map.group); scene.fog = map.fog;
+    hemi.color.setHex(map.hemi[0]); hemi.groundColor.setHex(map.hemi[1]); hemi.intensity = map.hemi[2];
   }
-  function cover(cx, cz, w, d, h) {
-    const g = new THREE.BoxGeometry(w, h, d);
-    const m = new THREE.Mesh(g, coverMat); m.position.set(cx, h / 2, cz); scene.add(m);
-    const e = new THREE.LineSegments(new THREE.EdgesGeometry(g), coverEdge); e.position.copy(m.position); scene.add(e);
-    boxes.push({ x0: cx - w / 2, x1: cx + w / 2, z0: cz - d / 2, z1: cz + d / 2, h, cover: true });
-  }
-  const beacons = [];
-  const signWords = ['NULLSPACE', 'NOODLE 24H', 'HOTEL ZERO', 'ARC', 'GRIDLOCK', 'OPEN', 'SECTOR 7', 'KX-7'];
-  const signs = [];
-  for (let i = -HALF; i <= HALF; i++) for (let j = -HALF; j <= HALF; j++) {
-    const cx = i * CELL, cz = j * CELL;
-    if (i === 0 && j === 0) continue; // plaza
-    const edge = Math.max(Math.abs(i), Math.abs(j)) === HALF;
-    const hMul = edge ? 1.5 : 1;
-    const r = Math.random();
-    const H = () => (14 + Math.random() * 56) * hMul;
-    if (r < 0.3) building(cx, cz, BLOCK, BLOCK, H());
-    else if (r < 0.65) {
-      const ax = Math.random() < 0.5;
-      for (const s of [-1, 1]) ax ? building(cx + s * 11.25, cz, 21.5, BLOCK, H()) : building(cx, cz + s * 11.25, BLOCK, 21.5, H());
-    } else for (const sx of [-1, 1]) for (const sz of [-1, 1]) building(cx + sx * 11.25, cz + sz * 11.25, 21.5, 21.5, H());
-    // neon sign facing a street
-    if (Math.random() < 0.55) {
-      const word = signWords[Math.floor(Math.random() * signWords.length)];
-      const col = ['#ffd23f', '#ff4f5e', '#5ce1ff', '#5dffb0'][Math.floor(Math.random() * 4)];
-      const tex = canvasTex(512, 128, (x, w, h) => { x.fillStyle = 'rgba(3,6,31,.85)'; x.fillRect(0, 0, w, h); x.strokeStyle = col; x.lineWidth = 6; x.strokeRect(6, 6, w - 12, h - 12); x.fillStyle = col; x.font = '700 60px Michroma, Arial Black, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(word, w / 2, h / 2 + 3); });
-      const s = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.5), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
-      const side = Math.floor(Math.random() * 4), y = 8 + Math.random() * 8;
-      const o = BLOCK / 2 + 0.15;
-      if (side === 0) { s.position.set(cx, y, cz + o); }
-      else if (side === 1) { s.position.set(cx, y, cz - o); s.rotation.y = Math.PI; }
-      else if (side === 2) { s.position.set(cx + o, y, cz); s.rotation.y = Math.PI / 2; }
-      else { s.position.set(cx - o, y, cz); s.rotation.y = -Math.PI / 2; }
-      scene.add(s); signs.push({ s, ph: Math.random() * 10 });
-    }
-  }
-  // plaza cover + street barricades
-  for (const [x, z, w, d] of [[-9, -6, 6, 1.2], [9, 6, 6, 1.2], [-6, 10, 1.2, 6], [6, -10, 1.2, 6], [0, 0, 3, 3], [-14, 14, 3, 3], [14, -14, 3, 3]]) cover(x, z, w, d, x === 0 ? 2.4 : 1.3);
-  for (let n = 0; n < 26; n++) {
-    const a = Math.floor(Math.random() * 8) - 4, b = Math.floor(Math.random() * 7) - 3;
-    const along = (Math.random() - 0.5) * 30;
-    const sx = a * CELL + 30;
-    if (Math.random() < 0.5) cover(sx + (Math.random() - 0.5) * 6, b * CELL + along, 2.2, 4.5, 1.4);
-    else cover(b * CELL + along, sx + (Math.random() - 0.5) * 6, 4.5, 2.2, 1.4);
-  }
-
-  // ground
-  const tile = canvasTex(256, 256, (x, w, h) => {
-    x.fillStyle = '#05081f'; x.fillRect(0, 0, w, h);
-    const b = w * BLOCK / CELL, o = (w - b) / 2;
-    x.fillStyle = '#0d1240'; x.fillRect(o - 6, o - 6, b + 12, b + 12);
-    x.strokeStyle = 'rgba(92,120,255,.5)'; x.lineWidth = 2; x.strokeRect(o - 6, o - 6, b + 12, b + 12);
-    x.fillStyle = 'rgba(255,210,63,.55)';
-    for (let i = 0; i < w; i += 22) { x.fillRect(i, 1, 11, 2); x.fillRect(1, i, 2, 11); }
-  }, { repeat: true });
-  const SPAN = CELL * (HALF * 2 + 3);
-  tile.repeat.set(SPAN / CELL, SPAN / CELL); tile.offset.set(0.5, 0.5);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(SPAN, SPAN), new THREE.MeshStandardMaterial({ map: tile, roughness: 0.85, metalness: 0.2 }));
-  ground.rotation.x = -Math.PI / 2; scene.add(ground);
-  // plaza ring
-  const plazaRing = new THREE.Mesh(new THREE.RingGeometry(17, 17.4, 64), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
-  plazaRing.rotation.x = -Math.PI / 2; plazaRing.position.y = 0.02; scene.add(plazaRing);
-  // street lamps at intersections
-  const ints = [];
-  for (let a = -HALF - 1; a <= HALF; a++) for (let b = -HALF - 1; b <= HALF; b++) ints.push(new THREE.Vector2(a * CELL + 30, b * CELL + 30));
-  const lampPole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.15, 7, 6), new THREE.MeshStandardMaterial({ color: 0x1a1f45 }), ints.length);
-  const lampHead = new THREE.InstancedMesh(new THREE.BoxGeometry(0.6, 0.25, 1.6), new THREE.MeshBasicMaterial({ color: 0x9fe9ff }), ints.length);
-  const mtx = new THREE.Matrix4();
-  ints.forEach((p, i) => { mtx.makeTranslation(p.x + 7, 3.5, p.y + 7); lampPole.setMatrixAt(i, mtx); mtx.makeTranslation(p.x + 7, 7, p.y + 7); lampHead.setMatrixAt(i, mtx); });
-  scene.add(lampPole, lampHead);
-  // sky traffic
-  const traffic = [];
-  const carGeo = new THREE.BoxGeometry(1.6, 0.6, 3.6);
-  for (let i = 0; i < 26; i++) {
-    const m = new THREE.Mesh(carGeo, new THREE.MeshBasicMaterial({ color: [0xff4f5e, 0xffd23f, 0x9fe9ff][i % 3] }));
-    const alongX = i % 2 === 0, lane = (Math.floor(Math.random() * 8) - 4) * CELL + 30, h = 70 + (i % 5) * 8;
-    m.position.set(alongX ? (Math.random() - 0.5) * 500 : lane, h, alongX ? lane : (Math.random() - 0.5) * 500);
-    if (alongX) m.rotation.y = Math.PI / 2;
-    scene.add(m); traffic.push({ m, alongX, v: (Math.random() < 0.5 ? -1 : 1) * (25 + Math.random() * 25) });
-  }
+  loadMap(mapId);
 
   // ---------- collision helpers ----------
   function rayBox(ox, oy, oz, dx, dy, dz, b, tmax) {
@@ -151,15 +49,21 @@ export function start(host, api) {
     }
     return t0;
   }
+  function wallDist(o, dir, max) {
+    let best = max;
+    for (const b of boxes) { const t = rayBox(o.x, o.y, o.z, dir.x, dir.y, dir.z, b, best); if (t < best) best = t; }
+    if (dir.y < 0) { const t = -o.y / dir.y; if (t < best) best = t; }
+    return best;
+  }
   function blocked(a, b) {
     const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, L = Math.hypot(dx, dy, dz);
-    for (const bx of boxes) if (rayBox(a.x, a.y, a.z, dx / L, dy / L, dz / L, bx, L) < L) return true;
+    for (const bx of boxes) if (bx.h > 0.5 && rayBox(a.x, a.y, a.z, dx / L, dy / L, dz / L, bx, L) < L) return true;
     return false;
   }
   function pushOut(p, r, feetY, top = 999) {
     let ground = 0;
     for (const b of boxes) {
-      if (feetY >= b.h - 0.45 && b.h < 3) { // can stand on low cover
+      if (feetY >= b.h - 0.45 && b.h < 3) { // low cover and sidewalks can be stood on
         if (p.x > b.x0 - r * 0.5 && p.x < b.x1 + r * 0.5 && p.z > b.z0 - r * 0.5 && p.z < b.z1 + r * 0.5) ground = Math.max(ground, b.h);
         continue;
       }
@@ -168,7 +72,7 @@ export function start(host, api) {
       const dx = p.x - cx, dz = p.z - cz, d2 = dx * dx + dz * dz;
       if (d2 < r * r) {
         if (d2 > 1e-8) { const d = Math.sqrt(d2); p.x = cx + dx / d * r; p.z = cz + dz / d * r; }
-        else { // inside: push along the smallest axis
+        else {
           const pen = [p.x - b.x0, b.x1 - p.x, p.z - b.z0, b.z1 - p.z]; const m = Math.min(...pen);
           if (m === pen[0]) p.x = b.x0 - r; else if (m === pen[1]) p.x = b.x1 + r; else if (m === pen[2]) p.z = b.z0 - r; else p.z = b.z1 + r;
         }
@@ -179,32 +83,72 @@ export function start(host, api) {
   }
   const inBox = p => boxes.some(b => p.y < b.h && p.y > 0 && p.x > b.x0 && p.x < b.x1 && p.z > b.z0 && p.z < b.z1);
 
-  // ---------- weapon ----------
-  const gun = new THREE.Group(); cam.add(gun);
-  const gMat = new THREE.MeshStandardMaterial({ color: 0x3a4290, metalness: 0.35, roughness: 0.45, emissive: 0x1a2268 });
-  const gGlow = new THREE.MeshBasicMaterial({ color: 0xffd23f });
-  const addG = (geo, mat, x, y, z, rx = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.x = rx; gun.add(m); return m; };
-  addG(new THREE.BoxGeometry(0.11, 0.14, 0.55), gMat, 0, 0, 0);
-  addG(new THREE.CylinderGeometry(0.03, 0.035, 0.42, 10), gMat, 0, 0.02, -0.45, Math.PI / 2);
-  addG(new THREE.BoxGeometry(0.09, 0.2, 0.09), gMat, 0, -0.14, 0.12, 0.3);
-  addG(new THREE.BoxGeometry(0.08, 0.16, 0.12), gMat, 0, -0.12, -0.12, -0.1);
-  addG(new THREE.BoxGeometry(0.06, 0.05, 0.16), gMat, 0, 0.1, -0.02);
-  addG(new THREE.BoxGeometry(0.115, 0.02, 0.4), gGlow, 0, 0.035, -0.02);
-  const ammoBar = addG(new THREE.BoxGeometry(0.02, 0.02, 0.3), new THREE.MeshBasicMaterial({ color: 0x5dffb0 }), 0.062, -0.02, -0.02);
-  const muzzle = addG(new THREE.PlaneGeometry(0.35, 0.35), new THREE.MeshBasicMaterial({ color: 0xffd28a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), 0, 0.02, -0.7);
-  const flashLight = new THREE.PointLight(0xffc870, 0, 12); flashLight.position.set(0, 0, -0.8); gun.add(flashLight);
+  // ---------- weapons ----------
+  const rig = new THREE.Group(); cam.add(rig);
   const GUN_REST = new THREE.Vector3(0.24, -0.24, -0.5);
-  gun.position.copy(GUN_REST);
-  gun.traverse(o => { if (o.material) { o.renderOrder = 10; } });
+  rig.position.copy(GUN_REST);
+  const flashLight = new THREE.PointLight(0xffc870, 0, 12); flashLight.position.set(0.24, -0.2, -1.3); cam.add(flashLight);
+  function makeGun(kind) {
+    const g = new THREE.Group(); rig.add(g);
+    const body = new THREE.MeshStandardMaterial({ color: kind === 'rail' ? 0x23264a : 0x3a4290, metalness: 0.45, roughness: 0.4, emissive: kind === 'rail' ? 0x0a0c2a : 0x1a2268 });
+    const glow = new THREE.MeshBasicMaterial({ color: kind === 'rail' ? 0x5ce1ff : 0xffd23f });
+    const add = (geo, mat, x, y, z, rx = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.x = rx; g.add(m); return m; };
+    let muzzleZ;
+    if (kind === 'arc') {
+      add(new THREE.BoxGeometry(0.11, 0.14, 0.55), body, 0, 0, 0);
+      add(new THREE.CylinderGeometry(0.03, 0.035, 0.42, 10), body, 0, 0.02, -0.45, Math.PI / 2);
+      add(new THREE.BoxGeometry(0.09, 0.2, 0.09), body, 0, -0.14, 0.12, 0.3);
+      add(new THREE.BoxGeometry(0.08, 0.16, 0.12), body, 0, -0.12, -0.12, -0.1);
+      add(new THREE.BoxGeometry(0.06, 0.05, 0.16), body, 0, 0.1, -0.02);
+      add(new THREE.BoxGeometry(0.115, 0.02, 0.4), glow, 0, 0.035, -0.02);
+      muzzleZ = -0.7;
+    } else {
+      add(new THREE.BoxGeometry(0.12, 0.13, 0.5), body, 0, 0, 0.05);
+      for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.025, 0.05, 0.75), body, s * 0.045, 0.02, -0.48);
+      add(new THREE.BoxGeometry(0.02, 0.02, 0.72), glow, 0, 0.02, -0.48);
+      for (let i = 0; i < 4; i++) { const c = add(new THREE.TorusGeometry(0.07, 0.012, 6, 16), glow, 0, 0.02, -0.25 - i * 0.14); c.userData.coil = i; }
+      add(new THREE.BoxGeometry(0.09, 0.2, 0.09), body, 0, -0.14, 0.18, 0.3);
+      add(new THREE.CylinderGeometry(0.035, 0.035, 0.3, 10), body, 0, 0.12, -0.05, Math.PI / 2);
+      add(new THREE.CircleGeometry(0.03, 12), glow, 0, 0.12, -0.2);
+      muzzleZ = -0.9;
+    }
+    const ammoBar = add(new THREE.BoxGeometry(0.02, 0.02, 0.3), new THREE.MeshBasicMaterial({ color: 0x5dffb0 }), 0.065, -0.02, -0.02);
+    const muzzle = add(new THREE.PlaneGeometry(0.35, 0.35), new THREE.MeshBasicMaterial({ color: kind === 'rail' ? 0x9fe9ff : 0xffd28a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), 0, 0.02, muzzleZ);
+    g.traverse(o => { if (o.material) o.renderOrder = 10; });
+    return { g, muzzle, ammoBar, glow, coils: g.children.filter(c => c.userData.coil != null) };
+  }
+  const guns = { arc: makeGun('arc'), rail: makeGun('rail') };
+  const W = { cur: 'arc', next: null, swapT: 0, ammo: { arc: 30, rail: 5 }, reloadT: 0, fireT: 0 };
 
-  // tracers, sparks
-  const tracers = [];
+  // tracers, beams, sparks, explosions
+  const fxs = [];
   const tracerMat = new THREE.LineBasicMaterial({ color: 0xffe6a0, transparent: true });
   function tracer(a, b) {
-    const g = new THREE.BufferGeometry().setFromPoints([a, b]);
-    const l = new THREE.Line(g, tracerMat.clone()); scene.add(l); tracers.push({ l, t: 0 });
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), tracerMat.clone()); scene.add(l);
+    fxs.push({ t: 0, life: 0.07, o: l, tick: k => { l.material.opacity = 1 - k; } });
   }
-  const SP = 500, spPos = new Float32Array(SP * 3), spCol = new Float32Array(SP * 3), sparks = [];
+  const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true); beamGeo.translate(0, 0.5, 0);
+  const UP = new THREE.Vector3(0, 1, 0);
+  function beam(a, b) {
+    const dir = b.clone().sub(a), L = dir.length(); dir.normalize();
+    const g = new THREE.Group(); g.position.copy(a); g.quaternion.setFromUnitVectors(UP, dir);
+    const core = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const halo = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0x5ce1ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    core.scale.set(0.035, L, 0.035); halo.scale.set(0.16, L, 0.16); g.add(core, halo); scene.add(g);
+    fxs.push({ t: 0, life: 0.35, o: g, tick: k => { core.material.opacity = 1 - k; halo.material.opacity = 0.5 * (1 - k); halo.scale.x = halo.scale.z = 0.16 + k * 0.4; } });
+  }
+  const shockGeo = new THREE.SphereGeometry(1, 20, 14);
+  const boomLight = new THREE.PointLight(0xffa040, 0, 40); scene.add(boomLight);
+  let shake = 0;
+  function explosion(pos, radius, color = 0xffa040) {
+    burst(pos, color, 50, radius * 1.6); burst(pos, 0xffffff, 20, radius); burst(pos, 0x555566, 20, radius * 0.6);
+    const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); m.position.copy(pos); scene.add(m);
+    fxs.push({ t: 0, life: 0.45, o: m, tick: k => { m.scale.setScalar(0.5 + k * radius); m.material.opacity = (1 - k) * 0.8; } });
+    boomLight.position.copy(pos); boomLight.color.setHex(color); boomLight.intensity = 60;
+    const d = pos.distanceTo(P.pos); shake = Math.max(shake, Math.max(0, 1 - d / 40) * 0.6);
+    sfx.boom(Math.max(0.25, 1 - d / 60));
+  }
+  const SP = 700, spPos = new Float32Array(SP * 3), spCol = new Float32Array(SP * 3), sparks = [];
   for (let i = 0; i < SP; i++) sparks.push({ life: 0, p: new THREE.Vector3(0, -99, 0), v: new THREE.Vector3(), c: new THREE.Color() });
   const spGeo = new THREE.BufferGeometry();
   spGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3)); spGeo.setAttribute('color', new THREE.BufferAttribute(spCol, 3));
@@ -222,25 +166,47 @@ export function start(host, api) {
   }
 
   // ---------- enemies ----------
-  const drones = [], bolts = [], pickups = [];
+  const drones = [], bolts = [], pickups = [], nades = [];
   const boltGeo = new THREE.SphereGeometry(0.18, 8, 6);
   const droneBody = new THREE.MeshStandardMaterial({ color: 0x14172a, metalness: 0.8, roughness: 0.3 });
+  function droneModel(type, T) {
+    const g = new THREE.Group(), r = T.r;
+    const ringMat = new THREE.MeshBasicMaterial({ color: T.color });
+    const spin = [];
+    if (type === 'darter') {
+      const b = new THREE.Mesh(new THREE.ConeGeometry(r * 0.8, r * 2.6, 8), droneBody); b.rotation.x = Math.PI / 2; g.add(b);
+      for (let i = 0; i < 3; i++) { const f = new THREE.Mesh(new THREE.BoxGeometry(r * 0.08, r * 1.2, r * 0.8), ringMat); f.position.z = -r * 0.7; f.rotation.z = i * Math.PI * 2 / 3; f.position.x = Math.sin(f.rotation.z) * r * 0.5; f.position.y = Math.cos(f.rotation.z) * r * 0.5; g.add(f); }
+      const tail = new THREE.Mesh(new THREE.SphereGeometry(r * 0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff })); tail.position.z = -r * 1.3; g.add(tail);
+    } else {
+      g.add(new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), droneBody));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.45, r * 0.09, 6, 28), ringMat); ring.rotation.x = Math.PI / 2; g.add(ring); spin.push(['z', ring, 3]);
+      for (const s of [-1, 1]) { const f = new THREE.Mesh(new THREE.BoxGeometry(r * 0.12, r * 0.9, r * 0.7), droneBody); f.position.x = s * r * 1.1; g.add(f); }
+      if (type === 'warden') {
+        const r2 = new THREE.Mesh(new THREE.TorusGeometry(r * 1.75, r * 0.06, 6, 40), ringMat); g.add(r2); spin.push(['y', r2, -1.2]);
+        const pivot = new THREE.Group(); g.add(pivot); spin.push(['y', pivot, 0.8]);
+        for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, p = new THREE.Mesh(new THREE.BoxGeometry(r * 0.7, r * 1.1, r * 0.15), droneBody); p.position.set(Math.sin(a) * r * 1.25, 0, Math.cos(a) * r * 1.25); p.rotation.y = a; pivot.add(p); const s = new THREE.Mesh(new THREE.BoxGeometry(r * 0.5, r * 0.05, r * 0.17), ringMat); s.position.copy(p.position); s.rotation.y = a; pivot.add(s); }
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(r * 0.5, r * 0.9, 6), droneBody); crown.position.y = r * 1.1; g.add(crown);
+      }
+      if (type === 'heavy') { for (const s of [-1, 1]) { const pod = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.22, r * 0.22, r * 0.9, 8), droneBody); pod.rotation.x = Math.PI / 2; pod.position.set(s * r * 0.75, -r * 0.6, r * 0.3); g.add(pod); } }
+    }
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(r * 0.32, 10, 8), ringMat); eye.position.z = r * 0.85; g.add(eye);
+    return { g, ringMat, eye, spin };
+  }
   function spawnDrone(type, pos) {
     const T = TYPES[type];
-    const g = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.SphereGeometry(T.r, 18, 14), droneBody); g.add(body);
-    const ringMat = new THREE.MeshBasicMaterial({ color: T.color });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(T.r * 1.45, T.r * 0.09, 6, 28), ringMat); ring.rotation.x = Math.PI / 2; g.add(ring);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(T.r * 0.32, 10, 8), ringMat); eye.position.z = T.r * 0.85; g.add(eye);
-    for (const s of [-1, 1]) { const f = new THREE.Mesh(new THREE.BoxGeometry(T.r * 0.12, T.r * 0.9, T.r * 0.7), droneBody); f.position.x = s * T.r * 1.1; g.add(f); }
-    g.position.copy(pos); scene.add(g);
-    drones.push({ type, T, g, ring, ringMat, hp: T.hp, cd: T.cd * (0.6 + Math.random()), strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 2, wp: null, hover: 2.6 + Math.random() * 2.4, ph: Math.random() * 6, flash: 0, losT: 0, los: false });
+    const m = droneModel(type, T);
+    m.g.position.copy(pos); scene.add(m.g);
+    const hp = type === 'warden' ? T.hp + 500 * (Math.floor(wave / 5) - 1) : Math.round(T.hp * (1 + (wave - 1) * 0.05));
+    const d = { type, T, ...m, hp, maxHp: hp, cd: T.cd * (0.6 + Math.random()), strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 2, wp: null, hover: T.boss ? 9 : 2.6 + Math.random() * 2.4, ph: Math.random() * 6, flash: 0, losT: 0, los: false, summonT: 6 };
+    drones.push(d);
+    if (T.boss) { boss = d; bossBar.style.display = 'block'; say('WARDEN INBOUND', 2.6); [0, 260, 520].forEach(ms => setTimeout(() => sfx.beep(220, 0.2, 'sawtooth', 0.2), ms)); }
   }
 
   // ---------- player ----------
   const P = { pos: new THREE.Vector3(0, 0, 8), vel: new THREE.Vector3(), vy: 0, yaw: Math.PI, pitch: 0, hp: 100, grounded: true };
-  let ammo = 30, reloadT = 0, fireT = 0, recoil = 0, spread = 0, bob = 0;
-  let score = 0, kills = 0, shots = 0, hits = 0, wave = 0, waveQueue = [], spawnT = 0, breakT = 0, dmgFlash = 0;
+  let recoil = 0, spread = 0, bob = 0, boss = null, nadeCount = MAX_NADES;
+  let score = 0, kills = 0, shots = 0, hits = 0, crits = 0, wave = 0, waveQueue = [], spawnT = 0, breakT = 0, dmgFlash = 0;
+  let combo = 0, comboT = 0, bestCombo = 0;
 
   // ---------- HUD ----------
   const hud = el('div', 'ghud', null, host);
@@ -251,25 +217,29 @@ export function start(host, api) {
   cl.forEach((i, n) => { i.style.cssText = `position:absolute;background:#e8ecff;box-shadow:0 0 2px #000;${n < 2 ? 'width:2px;height:9px;left:-1px' : 'height:2px;width:9px;top:-1px'}`; });
   const hitm = el('div', '', '', hud); hitm.style.cssText = 'position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px;opacity:0;background:linear-gradient(45deg,transparent 45%,#fff 45% 55%,transparent 55%),linear-gradient(-45deg,transparent 45%,#fff 45% 55%,transparent 55%);-webkit-mask:radial-gradient(circle,transparent 5px,#000 6px);mask:radial-gradient(circle,transparent 5px,#000 6px)';
   const dirInd = el('div', '', '', hud); dirInd.style.cssText = 'position:absolute;left:50%;top:50%;width:220px;height:220px;margin:-110px;border-radius:50%;border:4px solid transparent;border-top-color:#ff4f5e;opacity:0;transition:opacity .3s';
-  el('div', 'tl', `<div class="label">WAVE</div><div class="big num" id="f-wave">1</div><div class="label" style="margin-top:8px">SCORE</div><div class="num" id="f-score" style="font-size:1.4rem">0</div><div class="label" id="f-left" style="margin-top:6px"></div>`, hud);
+  el('div', 'tl', `<div class="label" id="f-map"></div><div class="label" style="margin-top:6px">WAVE</div><div class="big num" id="f-wave">1</div><div class="label" style="margin-top:8px">SCORE</div><div class="num" id="f-score" style="font-size:1.4rem">0</div><div class="label" id="f-left" style="margin-top:6px"></div><div class="num" id="f-combo" style="margin-top:6px;color:var(--signal);font-size:1.1rem"></div>`, hud);
   const tr = el('div', 'tr', '', hud);
   const radar = el('canvas', '', null, tr); radar.width = 280; radar.height = 280; radar.style.cssText = `width:${isTouch ? 100 : 140}px;height:${isTouch ? 100 : 140}px;display:block;margin-left:auto`;
-  const feed = el('div', '', '', tr); feed.style.cssText = 'margin-top:8px;font-size:.72rem;line-height:1.7;color:var(--mute)';
+  const feed = el('div', '', '', tr); feed.style.cssText = 'margin-top:8px;font-size:.72rem;line-height:1.7;color:var(--mute);text-align:right';
   el('div', 'bl', `<div class="label">HULL</div><div style="width:${isTouch ? 140 : 220}px;height:10px;border:1px solid var(--line);margin-top:6px;${isTouch ? 'margin-bottom:96px' : ''}"><i id="f-hp" style="display:block;height:100%;background:var(--mint);transform-origin:0;transition:transform .15s"></i></div>`, hud);
-  el('div', 'br', `<div class="big num"><span id="f-ammo">30</span><small style="font-size:.4em;color:var(--mute)"> / 30</small></div><div class="label" id="f-reload" style="margin-top:6px">${isTouch ? '' : 'R to reload'}</div>`, hud).style.marginBottom = isTouch ? '96px' : '';
+  el('div', 'br', `<div class="label" id="f-wname"></div><div class="big num"><span id="f-ammo">30</span><small id="f-mag" style="font-size:.4em;color:var(--mute)"> / 30</small></div><div class="label" id="f-nades" style="margin-top:6px"></div><div class="label" id="f-reload" style="margin-top:4px"></div>`, hud).style.marginBottom = isTouch ? '96px' : '';
+  const bossBar = el('div', '', `<div class="label" style="text-align:center;margin-bottom:6px">WARDEN</div><div style="height:8px;border:1px solid var(--line)"><i id="f-boss" style="display:block;height:100%;background:#b98cff;transform-origin:0"></i></div>`, hud);
+  bossBar.style.cssText = 'position:absolute;top:64px;left:50%;transform:translateX(-50%);width:min(420px,50vw);display:none';
   const center = el('div', 'center', '', hud); center.style.fontSize = 'clamp(1.6rem,5vw,3.4rem)';
   const $h = id => hud.querySelector('#' + id);
   const exitBtn = el('button', 'gx', isTouch ? 'Pause' : 'Esc · Pause', host); exitBtn.type = 'button';
   exitBtn.addEventListener('click', () => pause());
   let centerT = 0;
   const say = (t, s = 1.6) => { center.textContent = t; centerT = s; };
-  function feedLine(t) { const d = document.createElement('div'); d.textContent = t; feed.prepend(d); while (feed.children.length > 4) feed.lastChild.remove(); setTimeout(() => d.remove(), 4000); }
+  function feedLine(t, color) { const d = document.createElement('div'); d.textContent = t; if (color) d.style.color = color; feed.prepend(d); while (feed.children.length > 5) feed.lastChild.remove(); setTimeout(() => d.remove(), 4000); }
 
   // ---------- input ----------
   const kb = keyInput();
   const canvas = renderer.domElement;
-  let locked = false, lockFailed = false, mouseDown = false, wantLock = false;
-  const tp = touchPad(host, [{ id: 'jump', label: 'JUMP', side: 'r' }, { id: 'reload', label: 'RELOAD', side: 'r' }, { id: 'fire', label: 'FIRE', side: 'r' }]);
+  let locked = false, lockFailed = false, mouseDown = false;
+  const tp = touchPad(host, [{ id: 'swap', label: 'SWAP', side: 'l' }, { id: 'nade', label: 'NADE', side: 'l' }, { id: 'jump', label: 'JUMP', side: 'r' }, { id: 'reload', label: 'RELOAD', side: 'r' }, { id: 'fire', label: 'FIRE', side: 'r' }]);
+  const tpPrev = {};
+  const tpHit = id => { const h = tp[id] && !tpPrev[id]; tpPrev[id] = tp[id]; return h; };
   function lock() {
     if (isTouch || lockFailed) return;
     try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { lockFailed = true; }); } catch { lockFailed = true; }
@@ -278,20 +248,22 @@ export function start(host, api) {
     const was = locked; locked = document.pointerLockElement === canvas;
     if (was && !locked && state === 'play') pause();
   };
+  const onLockErr = () => { lockFailed = true; };
   document.addEventListener('pointerlockchange', onLockChange);
-  document.addEventListener('pointerlockerror', () => { lockFailed = true; });
+  document.addEventListener('pointerlockerror', onLockErr);
   const onMove = e => {
-    if (state !== 'play') return;
-    if (!locked && !lockFailed && !isTouch) return;
-    if (isTouch) return;
+    if (state !== 'play' || isTouch || (!locked && !lockFailed)) return;
     P.yaw -= e.movementX * 0.0022; P.pitch -= e.movementY * 0.0022;
     P.pitch = Math.max(-1.45, Math.min(1.45, P.pitch));
   };
   addEventListener('mousemove', onMove);
-  canvas.addEventListener('mousedown', e => { if (state !== 'play') return; if (!locked) lock(); if (e.button === 0) mouseDown = true; });
+  canvas.addEventListener('mousedown', e => { if (state !== 'play') return; if (!locked) lock(); if (e.button === 0) mouseDown = true; if (e.button === 2) throwNade(); });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
   const onUp = e => { if (e.button === 0) mouseDown = false; };
   addEventListener('mouseup', onUp);
-  // touch: left side = move stick, right side = look
+  let wheelAt = 0;
+  const onWheel = e => { if (state !== 'play' || Math.abs(e.deltaY) < 4 || W.swapT > 0 || e.timeStamp - wheelAt < 400) return; wheelAt = e.timeStamp; swapTo(W.cur === 'arc' ? 'rail' : 'arc'); };
+  canvas.addEventListener('wheel', onWheel, { passive: true });
   const stick = { id: null, x: 0, y: 0, dx: 0, dy: 0 }, look = { id: null, x: 0, y: 0 };
   canvas.addEventListener('touchstart', e => {
     for (const t of e.changedTouches) {
@@ -311,46 +283,74 @@ export function start(host, api) {
 
   // ---------- game flow ----------
   let state = 'menu', ui = null, raf = 0, last = performance.now();
-  function begin() {
-    ui?.close(); ui = null;
+  function clearWorld() {
     drones.splice(0).forEach(d => killMesh(d.g));
     bolts.splice(0).forEach(b => killMesh(b.m));
     pickups.splice(0).forEach(p => killMesh(p.m));
+    nades.splice(0).forEach(n => killMesh(n.m));
+    boss = null; bossBar.style.display = 'none';
+  }
+  function begin() {
+    ui?.close(); ui = null; kb.flush();
+    clearWorld();
     Object.assign(P, { vy: 0, yaw: Math.PI, pitch: 0, hp: 100 }); P.pos.set(0, 0, 8); P.vel.set(0, 0, 0);
-    ammo = 30; reloadT = 0; score = 0; kills = 0; shots = 0; hits = 0; wave = 0; waveQueue = []; breakT = 1.2;
+    Object.assign(W, { cur: 'arc', next: null, swapT: 0, reloadT: 0, fireT: 0 }); W.ammo.arc = 30; W.ammo.rail = 5;
+    nadeCount = MAX_NADES; score = 0; kills = 0; shots = 0; hits = 0; crits = 0; wave = 0; waveQueue = []; breakT = 1.2; combo = 0; comboT = 0; bestCombo = 0;
     state = 'play'; last = performance.now(); lock();
+    $h('f-map').textContent = MAPS[mapId].name.toUpperCase();
     say('HOLD THE PLAZA', 2);
   }
   function pause() {
     if (state !== 'play') return;
     state = 'paused'; mouseDown = false;
     if (document.pointerLockElement) document.exitPointerLock();
-    ui = menu(host, { title: 'Paused', body: controlsHTML(), buttons: [['Resume', resume], ['Restart', begin, true], ['Exit to hub', () => api.exit(), true]] });
+    ui = menu(host, { title: 'Paused', body: controlsHTML(), buttons: [['Resume', resume], ['Restart', begin, true], ['Change map', () => { ui?.close(); clearWorld(); setup(); }, true], ['Exit to hub', () => api.exit(), true]] });
   }
-  function resume() { ui?.close(); ui = null; state = 'play'; last = performance.now(); lock(); }
+  function resume() { ui?.close(); ui = null; state = 'play'; last = performance.now(); kb.flush(); lock(); }
   function gameOver() {
     state = 'over'; mouseDown = false;
     if (document.pointerLockElement) document.exitPointerLock();
-    const best = store.get('fpsBest', 0), isBest = score > best;
-    if (isBest) store.set('fpsBest', score);
+    const key = 'fpsBest_' + mapId, mapBest = store.get(key, 0), isBest = score > mapBest;
+    if (isBest) store.set(key, score);
+    if (score > store.get('fpsBest', 0)) store.set('fpsBest', score);
     store.set('fpsGames', store.get('fpsGames', 0) + 1);
     const acc = shots ? Math.round(hits / shots * 100) : 0;
     ui = menu(host, {
       title: 'Hull breached',
-      body: `<table><tr><td>Score</td><td>${score.toLocaleString()}${isBest ? ' · new best' : ''}</td></tr><tr><td>Wave reached</td><td>${wave}</td></tr><tr><td>Drones down</td><td>${kills}</td></tr><tr><td>Accuracy</td><td>${acc}%</td></tr></table><p>${esc(callsign())}, your best is posted to the season board.</p>`,
-      buttons: [['Deploy again', begin], ['Exit to hub', () => api.exit(), true]],
+      body: `<table><tr><td>Map</td><td>${MAPS[mapId].name}</td></tr><tr><td>Score</td><td>${score.toLocaleString()}${isBest ? ' · new map best' : ` · best ${mapBest.toLocaleString()}`}</td></tr><tr><td>Wave reached</td><td>${wave}</td></tr><tr><td>Drones down</td><td>${kills}</td></tr><tr><td>Accuracy</td><td>${acc}%</td></tr><tr><td>Eye crits</td><td>${crits}</td></tr><tr><td>Best combo</td><td>x${bestCombo}</td></tr></table><p>${esc(callsign())}, your best is posted to the season board.</p>`,
+      buttons: [['Deploy again', begin], ['Change map', () => { ui?.close(); clearWorld(); setup(); }, true], ['Exit to hub', () => api.exit(), true]],
     });
   }
-  function killMesh(m) { scene.remove(m); m.traverse(o => { if (o.geometry && o.geometry !== boltGeo) o.geometry.dispose(); }); }
+  function setup() {
+    state = 'menu';
+    const opts = Object.entries(MAPS).map(([id, m]) => `<button type="button" class="opt" data-map="${id}" aria-pressed="${id === mapId}"><b>${m.name}</b><span>${m.blurb}</span><em>Best ${store.get('fpsBest_' + id, 0).toLocaleString()}</em></button>`).join('');
+    ui = menu(host, {
+      title: 'Gridlock: City Ops',
+      body: `<p>Hold the plaza. Drones route in through the streets in waves; every fifth wave a Warden arrives. Shoot the glowing eye for double damage, chain kills for a combo multiplier.</p><div class="opts">${opts}</div>${controlsHTML()}`,
+      buttons: [['Deploy', begin], ['Exit to hub', () => api.exit(), true]],
+    });
+    ui.root.querySelectorAll('.opt').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      ui.root.querySelectorAll('.opt').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+      if (b.dataset.map !== mapId) { loadMap(b.dataset.map); store.set('fpsMap', mapId); }
+      sfx.beep(520, 0.05, 'square', 0.1);
+    }));
+  }
+  function killMesh(m) { scene.remove(m); m.traverse(o => { if (o.geometry && o.geometry !== boltGeo && o.geometry !== shockGeo && o.geometry !== beamGeo) o.geometry.dispose(); }); }
 
   function nextWave() {
     wave++;
-    const n = 3 + wave * 2;
+    const bossWave = wave % 5 === 0;
+    const n = bossWave ? 2 + wave : 3 + wave * 2;
     waveQueue = [];
-    for (let i = 0; i < n; i++) waveQueue.push(wave >= 3 && i % 6 === 5 ? 'heavy' : wave >= 2 && i % 3 === 1 ? 'scout' : 'sentinel');
-    if (wave >= 5) waveQueue.push('heavy');
+    for (let i = 0; i < n; i++) {
+      const r = i % 7;
+      waveQueue.push(wave >= 4 && r === 6 ? 'heavy' : wave >= 3 && (r === 2 || r === 5) ? 'darter' : wave >= 2 && (r === 1 || r === 4) ? 'scout' : 'sentinel');
+    }
+    if (bossWave) waveQueue.splice(2, 0, 'warden');
+    else if (wave >= 6) waveQueue.push('heavy');
     spawnT = 0.5;
-    say(`WAVE ${wave}`, 1.8); sfx.beep(440, 0.25, 'triangle'); setTimeout(() => sfx.beep(660, 0.3, 'triangle'), 180);
+    say(bossWave ? `WAVE ${wave} · BOSS` : `WAVE ${wave}`, 1.8); sfx.beep(440, 0.25, 'triangle'); setTimeout(() => sfx.beep(660, 0.3, 'triangle'), 180);
   }
   function spawnPoint() {
     const far = ints.filter(p => Math.hypot(p.x - P.pos.x, p.y - P.pos.z) > 75);
@@ -358,59 +358,148 @@ export function start(host, api) {
     return new THREE.Vector3(p.x, 4, p.y);
   }
 
-  function shoot() {
-    fireT = 0.095; ammo--; shots++;
-    recoil += 0.02; sfx.shot();
-    muzzle.material.opacity = 1; muzzle.rotation.z = Math.random() * 3; flashLight.intensity = 6;
-    gun.position.z = GUN_REST.z + 0.06;
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
-    const s = spread + 0.004;
-    dir.x += (Math.random() - 0.5) * s * 2; dir.y += (Math.random() - 0.5) * s * 2; dir.z += (Math.random() - 0.5) * s * 2; dir.normalize();
-    const o = cam.position;
-    let best = 250, hitD = null;
-    for (const b of boxes) { const t = rayBox(o.x, o.y, o.z, dir.x, dir.y, dir.z, b, best); if (t < best) best = t; }
-    if (dir.y < 0) { const t = -o.y / dir.y; if (t < best) best = t; }
+  const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), eyeV = new THREE.Vector3();
+  function droneHits(o, dir, maxT) {
+    const out = [];
     for (const d of drones) {
-      const c = d.g.position, oc = new THREE.Vector3().subVectors(o, c);
-      const bq = oc.dot(dir), cq = oc.lengthSq() - (d.T.r * 1.25) ** 2, disc = bq * bq - cq;
+      const c = d.g.position; tmp.subVectors(o, c);
+      const R = d.T.r * (d.T.boss ? 1.6 : 1.25);
+      const bq = tmp.dot(dir), cq = tmp.lengthSq() - R * R, disc = bq * bq - cq;
       if (disc < 0) continue;
       const t = -bq - Math.sqrt(disc);
-      if (t > 0 && t < best) { best = t; hitD = d; }
+      if (t > 0 && t < maxT) out.push({ d, t });
     }
-    const hp = o.clone().addScaledVector(dir, best);
-    const mz = new THREE.Vector3(); muzzle.getWorldPosition(mz);
-    tracer(mz, hp);
-    if (hitD) {
-      hits++; hitD.hp -= 25; hitD.flash = 0.08; hitm.style.opacity = 1; hitm._t = 0.12; sfx.hit();
-      burst(hp, hitD.T.color, 8, 5);
-      if (hitD.hp <= 0) destroy(hitD);
-    } else if (best < 250) burst(hp, 0xffd9a0, 6, 4);
+    return out.sort((a, b) => a.t - b.t);
   }
-  function destroy(d) {
+  function damage(d, amount, hitPoint) {
+    let crit = false;
+    if (hitPoint) { d.eye.getWorldPosition(tmp2); crit = hitPoint.distanceTo(tmp2) < d.T.r * 0.6; }
+    if (crit) { amount *= 2; crits++; }
+    d.hp -= amount; d.flash = 0.08;
+    hitm.style.opacity = 1; hitm._t = 0.12; hitm.style.filter = crit ? 'drop-shadow(0 0 3px #ff4f5e) sepia(1) saturate(9) hue-rotate(-40deg)' : '';
+    crit ? sfx.beep(1400, 0.05, 'square', 0.12) : sfx.hit();
+    if (hitPoint) burst(hitPoint, crit ? 0xffffff : d.T.color, crit ? 14 : 8, 5);
+    if (d.hp <= 0 && drones.includes(d)) destroy(d, crit);
+  }
+  function shoot() {
+    const wpn = WEAPONS[W.cur], gun = guns[W.cur];
+    W.fireT = wpn.rate; W.ammo[W.cur]--; shots++;
+    recoil += wpn.kick;
+    gun.muzzle.material.opacity = 1; gun.muzzle.rotation.z = Math.random() * 3; flashLight.intensity = W.cur === 'rail' ? 14 : 6;
+    flashLight.color.setHex(W.cur === 'rail' ? 0x9fe9ff : 0xffc870);
+    rig.position.z = GUN_REST.z + (W.cur === 'rail' ? 0.16 : 0.06);
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    if (W.cur === 'arc') { const s = spread + 0.004; dir.x += (Math.random() - 0.5) * s * 2; dir.y += (Math.random() - 0.5) * s * 2; dir.z += (Math.random() - 0.5) * s * 2; dir.normalize(); }
+    const o = cam.position;
+    const wall = wallDist(o, dir, 300);
+    const hitsAlong = droneHits(o, dir, wall);
+    const mz = new THREE.Vector3(); gun.muzzle.getWorldPosition(mz);
+    if (W.cur === 'rail') {
+      sfx.beep(90, 0.35, 'sawtooth', 0.25); sfx.beep(1800, 0.12, 'sine', 0.15); sfx.whoosh?.();
+      const end = o.clone().addScaledVector(dir, wall);
+      beam(mz, end);
+      if (wall < 300) burst(end, 0x9fe9ff, 16, 7);
+      if (hitsAlong.length) hits++;
+      for (const h of hitsAlong) damage(h.d, wpn.dmg, o.clone().addScaledVector(dir, h.t));
+      if (hitsAlong.length >= 2) feedLine(`PIERCE x${hitsAlong.length}`, '#5ce1ff');
+    } else {
+      sfx.shot();
+      const h = hitsAlong[0], end = o.clone().addScaledVector(dir, h ? h.t : wall);
+      tracer(mz, end);
+      if (h) { hits++; damage(h.d, wpn.dmg, end); } else if (wall < 300) burst(end, 0xffd9a0, 6, 4);
+    }
+  }
+  function destroy(d, crit) {
     drones.splice(drones.indexOf(d), 1);
-    burst(d.g.position, d.T.color, 40, 12); burst(d.g.position, 0xffffff, 16, 8);
-    sfx.boom(0.5);
-    kills++; const pts = d.T.pts + wave * 10; score += pts;
-    feedLine(`${d.type.toUpperCase()} down  +${pts}`);
-    if (Math.random() < 0.18 || d.type === 'heavy') dropHealth(d.g.position);
+    if (d.T.boss) { explosion(d.g.position, 14, 0xb98cff); explosion(d.g.position.clone().add(new THREE.Vector3(2, 1, 0)), 9, 0xffd23f); boss = null; bossBar.style.display = 'none'; say('WARDEN DOWN', 2.4); }
+    else { burst(d.g.position, d.T.color, 40, 12); burst(d.g.position, 0xffffff, 16, 8); sfx.boom(0.5); }
+    kills++;
+    combo = comboT > 0 ? combo + 1 : 1; comboT = 3; bestCombo = Math.max(bestCombo, combo);
+    const mult = Math.min(5, combo);
+    const pts = (d.T.pts + wave * 10) * mult;
+    score += pts;
+    feedLine(`${d.type.toUpperCase()} down${crit ? ' · CRIT' : ''}  +${pts}${mult > 1 ? ` (x${mult})` : ''}`, crit ? '#ff4f5e' : null);
+    if (d.T.boss) { drop('hp', d.g.position); drop('nade', d.g.position.clone().add(new THREE.Vector3(2, 0, 1))); drop('nade', d.g.position.clone().add(new THREE.Vector3(-2, 0, -1))); }
+    else if (Math.random() < 0.16 || d.type === 'heavy') drop('hp', d.g.position);
+    else if (Math.random() < 0.1) drop('nade', d.g.position);
     killMesh(d.g);
   }
-  const hpMat = new THREE.MeshBasicMaterial({ color: 0x5dffb0 });
-  function dropHealth(pos) {
+  const hpMat = new THREE.MeshBasicMaterial({ color: 0x5dffb0 }), ndMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+  function drop(kind, pos) {
     const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.28, 0.28), hpMat), new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.9, 0.28), hpMat));
-    g.position.set(pos.x, 1.2, pos.z); scene.add(g); pickups.push({ m: g, t: 20 });
+    if (kind === 'hp') g.add(new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.28, 0.28), hpMat), new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.9, 0.28), hpMat));
+    else { g.add(new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), ndMat)); const r = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.04, 6, 20), ndMat); g.add(r); }
+    g.position.set(Math.max(-BOUND + 2, Math.min(BOUND - 2, pos.x)), 1.2, Math.max(-BOUND + 2, Math.min(BOUND - 2, pos.z)));
+    scene.add(g); pickups.push({ m: g, t: 22, kind });
   }
   function hurt(dmg, from) {
-    P.hp -= dmg; dmgFlash = 0.5; sfx.hurt();
+    if (state !== 'play') return;
+    P.hp -= dmg; dmgFlash = 0.5; sfx.hurt(); shake = Math.max(shake, 0.15);
     const a = Math.atan2(from.x - P.pos.x, from.z - P.pos.z);
     dirInd.style.transform = `rotate(${(P.yaw - a + Math.PI) * 180 / Math.PI}deg)`; dirInd.style.opacity = 1; dirInd._t = 0.8;
     if (P.hp <= 0) { P.hp = 0; gameOver(); }
   }
 
-  const tmp = new THREE.Vector3(), eyeV = new THREE.Vector3();
-  function updatePlayer(dt) {
-    // look keys (fallback for no pointer lock)
+  // ---------- grenades ----------
+  const nadeGeo = new THREE.SphereGeometry(0.18, 10, 8);
+  function throwNade() {
+    if (state !== 'play' || nadeCount <= 0 || W.swapT > 0) return;
+    nadeCount--;
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    const m = new THREE.Group();
+    m.add(new THREE.Mesh(nadeGeo, droneBody));
+    const led = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.03, 6, 16), new THREE.MeshBasicMaterial({ color: 0xffd23f })); m.add(led);
+    m.position.copy(cam.position).addScaledVector(dir, 0.6); m.position.y -= 0.2;
+    scene.add(m);
+    nades.push({ m, led, v: dir.multiplyScalar(19).add(new THREE.Vector3(P.vel.x, 4.5 + P.vy * 0.5, P.vel.z)), fuse: 1.5 });
+    sfx.whoosh?.(); sfx.beep(700, 0.04, 'square', 0.1);
+  }
+  function updateNades(dt) {
+    for (let i = nades.length - 1; i >= 0; i--) {
+      const n = nades[i], p = n.m.position;
+      n.fuse -= dt; n.v.y -= 22 * dt;
+      const prev = p.clone();
+      p.addScaledVector(n.v, dt);
+      if (inBox(p)) {
+        p.copy(prev);
+        if (inBox(tmp.set(prev.x + n.v.x * dt, prev.y, prev.z))) n.v.x *= -0.45;
+        if (inBox(tmp.set(prev.x, prev.y, prev.z + n.v.z * dt))) n.v.z *= -0.45;
+        if (inBox(tmp.set(prev.x, prev.y + n.v.y * dt, prev.z))) { n.v.y *= -0.35; n.v.x *= 0.7; n.v.z *= 0.7; }
+        sfx.thud?.();
+      }
+      if (p.y < 0.18) { p.y = 0.18; if (n.v.y < -2) sfx.beep(240, 0.03, 'square', 0.05); n.v.y = Math.abs(n.v.y) * 0.35; n.v.x *= 0.7; n.v.z *= 0.7; }
+      n.m.rotation.x += dt * 8;
+      n.led.material.color.setHex(Math.sin(n.fuse * (n.fuse < 0.5 ? 60 : 20)) > 0 ? 0xffd23f : 0xff4f5e);
+      if (n.fuse <= 0) {
+        nades.splice(i, 1); killMesh(n.m);
+        blast(p.clone(), NADE_R, 190, 0xffa040, 0.35);
+      }
+    }
+  }
+  function blast(pos, R, dmg, color, selfMul) {
+    explosion(pos, R, color);
+    for (const d of dmg > 0 ? [...drones] : []) {
+      const dist = d.g.position.distanceTo(pos);
+      if (dist < R + d.T.r && !blocked(pos.clone().setY(pos.y + 0.3), d.g.position)) damage(d, dmg * Math.max(0.25, 1 - dist / (R + d.T.r)), null);
+    }
+    eyeV.set(P.pos.x, P.pos.y + 1, P.pos.z);
+    const pd = eyeV.distanceTo(pos);
+    if (dmg * selfMul > 0 && pd < R && !blocked(pos.clone().setY(pos.y + 0.3), eyeV)) hurt(Math.round(dmg * selfMul * (1 - pd / R)), pos);
+  }
+
+  // ---------- weapon state ----------
+  function swapTo(k) {
+    if (W.cur === k && !W.next) return;
+    if (W.next === k) return;
+    W.next = k; W.swapT = 0.4; W.reloadT = 0; sfx.beep(380, 0.05, 'square', 0.1);
+  }
+  function startReload() {
+    const wpn = WEAPONS[W.cur];
+    if (W.reloadT > 0 || W.ammo[W.cur] >= wpn.mag || W.swapT > 0) return;
+    W.reloadT = wpn.reload; sfx.beep(300, 0.08, 'square', 0.15); setTimeout(() => sfx.beep(500, 0.08, 'square', 0.15), wpn.reload * 700);
+  }
+
+  function updatePlayer(dt, t) {
     const lk = 2.2 * dt;
     if (kb.has('ArrowLeft')) P.yaw += lk; if (kb.has('ArrowRight')) P.yaw -= lk;
     if (kb.has('ArrowUp')) P.pitch = Math.min(1.4, P.pitch + lk * 0.7); if (kb.has('ArrowDown')) P.pitch = Math.max(-1.4, P.pitch - lk * 0.7);
@@ -418,48 +507,75 @@ export function start(host, api) {
     let s = (kb.has('KeyD') ? 1 : 0) - (kb.has('KeyA') ? 1 : 0) + stick.dx;
     const len = Math.hypot(f, s); if (len > 1) { f /= len; s /= len; }
     const sprint = kb.has('ShiftLeft', 'ShiftRight') && f > 0;
-    const sp = sprint ? 12 : 7.5;
+    const sp = (sprint ? 12 : 7.5) * (W.cur === 'rail' ? 0.92 : 1);
     const fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw), rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
     const wx = (fx * f + rx * s) * sp, wz = (fz * f + rz * s) * sp;
     const k = 1 - Math.exp(-dt * (P.grounded ? 14 : 3));
     P.vel.x += (wx - P.vel.x) * k; P.vel.z += (wz - P.vel.z) * k;
     P.pos.x += P.vel.x * dt; P.pos.z += P.vel.z * dt;
-    if ((kb.hit('Space') || tp.jump) && P.grounded) { P.vy = 7.8; P.grounded = false; }
+    if ((kb.hit('Space') || tpHit('jump')) && P.grounded) { P.vy = 7.8; P.grounded = false; }
     P.vy -= 22 * dt; P.pos.y += P.vy * dt;
     const g = pushOut(P.pos, RAD, P.pos.y, P.pos.y + 1.8);
-    if (P.pos.y <= g) { P.pos.y = g; P.vy = 0; P.grounded = true; } else P.grounded = P.pos.y - g < 0.05;
+    if (P.pos.y <= g) { if (P.vy < -9) { sfx.thud?.(); shake = Math.max(shake, 0.08); } P.pos.y = g; P.vy = 0; P.grounded = true; } else P.grounded = P.pos.y - g < 0.05;
     const moving = Math.hypot(P.vel.x, P.vel.z);
     bob += dt * moving * (sprint ? 1.1 : 1.4);
+
     // weapon
-    fireT -= dt; recoil *= Math.exp(-dt * 12);
+    if (kb.hit('Digit1')) swapTo('arc');
+    if (kb.hit('Digit2')) swapTo('rail');
+    if (kb.hit('KeyQ') || tpHit('swap')) swapTo((W.next || W.cur) === 'arc' ? 'rail' : 'arc');
+    if (kb.hit('KeyG') || tpHit('nade')) throwNade();
+    W.fireT -= dt; recoil *= Math.exp(-dt * 10);
     spread += ((moving > 1 ? 0.014 : 0.002) + (P.grounded ? 0 : 0.02) + recoil * 0.4 - spread) * Math.min(1, dt * 10);
-    if ((kb.hit('KeyR') || tp.reload) && ammo < 30 && reloadT <= 0) startReload();
-    if (reloadT > 0) { reloadT -= dt; if (reloadT <= 0) { ammo = 30; } }
-    if ((mouseDown || tp.fire || kb.has('KeyF')) && fireT <= 0 && reloadT <= 0) { if (ammo > 0) shoot(); else { startReload(); } }
+    if (W.swapT > 0) {
+      W.swapT -= dt;
+      if (W.swapT <= 0.2 && W.next) { W.cur = W.next; W.next = null; W.fireT = Math.max(W.fireT, 0.15); }
+    }
+    const wpn = WEAPONS[W.cur];
+    if ((kb.hit('KeyR') || tpHit('reload'))) startReload();
+    if (W.reloadT > 0) { W.reloadT -= dt; if (W.reloadT <= 0) W.ammo[W.cur] = wpn.mag; }
+    if ((mouseDown || tp.fire || kb.has('KeyF')) && W.fireT <= 0 && W.reloadT <= 0 && W.swapT <= 0) { if (W.ammo[W.cur] > 0) shoot(); else startReload(); }
+
     // camera
-    cam.position.set(P.pos.x, P.pos.y + EYE + Math.sin(bob * 2) * 0.04 * Math.min(1, moving / 6), P.pos.z);
+    shake *= Math.exp(-dt * 6);
+    cam.position.set(P.pos.x + (Math.random() - 0.5) * shake, P.pos.y + EYE + Math.sin(bob * 2) * 0.04 * Math.min(1, moving / 6) + (Math.random() - 0.5) * shake, P.pos.z);
     cam.rotation.set(P.pitch + recoil, P.yaw, 0, 'YXZ');
-    const reloadDip = reloadT > 0 ? Math.sin(Math.min(1, (1.5 - reloadT) / 1.5) * Math.PI) : 0;
-    gun.position.x += (GUN_REST.x + Math.cos(bob) * 0.012 * Math.min(1, moving / 6) - gun.position.x) * Math.min(1, dt * 14);
-    gun.position.y += (GUN_REST.y + Math.abs(Math.sin(bob)) * 0.012 * Math.min(1, moving / 6) - reloadDip * 0.18 - gun.position.y) * Math.min(1, dt * 14);
-    gun.position.z += (GUN_REST.z - gun.position.z) * Math.min(1, dt * 16);
-    gun.rotation.x = reloadDip * 0.7; gun.rotation.z = reloadDip * 0.3;
-    muzzle.material.opacity *= Math.exp(-dt * 40); flashLight.intensity *= Math.exp(-dt * 40);
-    ammoBar.scale.z = Math.max(0.01, ammo / 30); ammoBar.position.z = -0.02 + (1 - ammo / 30) * 0.15;
-    ammoBar.material.color.setHex(ammo <= 8 ? 0xff4f5e : 0x5dffb0);
+    guns.arc.g.visible = W.cur === 'arc'; guns.rail.g.visible = W.cur === 'rail';
+    const swapDip = W.swapT > 0 ? Math.sin((1 - W.swapT / 0.4) * Math.PI) : 0;
+    const reloadDip = W.reloadT > 0 ? Math.sin(Math.min(1, (wpn.reload - W.reloadT) / wpn.reload) * Math.PI) : 0;
+    const m6 = Math.min(1, moving / 6);
+    rig.position.x += (GUN_REST.x + Math.cos(bob) * 0.012 * m6 - rig.position.x) * Math.min(1, dt * 14);
+    rig.position.y += (GUN_REST.y + Math.abs(Math.sin(bob)) * 0.012 * m6 - reloadDip * 0.18 - swapDip * 0.35 - rig.position.y) * Math.min(1, dt * 14);
+    rig.position.z += (GUN_REST.z - rig.position.z) * Math.min(1, dt * 16);
+    rig.rotation.x = reloadDip * 0.7 - swapDip * 0.6; rig.rotation.z = reloadDip * 0.3;
+    const gun = guns[W.cur];
+    gun.muzzle.material.opacity *= Math.exp(-dt * 30); flashLight.intensity *= Math.exp(-dt * 30);
+    const frac = W.ammo[W.cur] / wpn.mag;
+    gun.ammoBar.scale.z = Math.max(0.01, frac); gun.ammoBar.position.z = -0.02 + (1 - frac) * 0.15;
+    gun.ammoBar.material.color.setHex(frac <= 0.27 ? 0xff4f5e : 0x5dffb0);
+    if (W.cur === 'rail') { const ready = W.fireT <= 0 && W.reloadT <= 0; gun.coils.forEach((c, i) => { c.scale.setScalar(ready ? 1 + Math.sin(t * 8 - i) * 0.08 : 0.7 + 0.3 * Math.min(1, 1 - W.fireT / wpn.rate)); }); gun.glow.color.setHex(ready ? 0x5ce1ff : 0x2a5a80); }
   }
-  function startReload() { if (reloadT > 0) return; reloadT = 1.5; sfx.beep(300, 0.08, 'square', 0.15); setTimeout(() => sfx.beep(500, 0.08, 'square', 0.15), 1100); }
 
   const groundIdx = v => Math.round((v - 30) / CELL) * CELL + 30;
   function updateDrones(dt, t) {
     eyeV.set(P.pos.x, P.pos.y + 1.3, P.pos.z);
-    for (const d of drones) {
+    for (const d of [...drones]) {
+      if (!drones.includes(d)) continue;
       const p = d.g.position, T = d.T;
       d.losT -= dt;
       if (d.losT <= 0) { d.losT = 0.25 + Math.random() * 0.15; d.los = !blocked(p, eyeV); }
       const dx = P.pos.x - p.x, dz = P.pos.z - p.z, dist = Math.hypot(dx, dz) || 1;
-      let mx = 0, mz = 0;
-      if (d.los) {
+      let mx = 0, mz = 0, speed = T.speed;
+      if (d.los && T.kamikaze) {
+        d.wp = null;
+        mx = dx / dist; mz = dz / dist;
+        speed *= 1 + Math.min(1, 20 / dist) * 0.3;
+        if (Math.hypot(dist, p.y - eyeV.y) < 2 && state === 'play') {
+          drones.splice(drones.indexOf(d), 1); killMesh(d.g);
+          blast(p.clone(), 5, 0, T.color, 0); hurt(T.dmg, p); feedLine('DARTER impact', '#ff4fd8');
+          continue;
+        }
+      } else if (d.los) {
         d.wp = null;
         const want = T.range;
         const radial = dist > want + 3 ? 1 : dist < want - 4 ? -0.8 : 0;
@@ -467,37 +583,42 @@ export function start(host, api) {
         mx = dx / dist * radial + (-dz / dist) * d.strafe * 0.7;
         mz = dz / dist * radial + (dx / dist) * d.strafe * 0.7;
         d.cd -= dt;
-        if (d.cd <= 0 && dist < 55 && state === 'play') { d.cd = T.cd * (0.75 + Math.random() * 0.5); fire(d, dist); }
+        if (d.cd <= 0 && dist < (T.boss ? 70 : 55) && state === 'play') { d.cd = T.cd * (0.75 + Math.random() * 0.5); fire(d, dist); }
       } else {
-        // route along the street grid toward the player
         if (!d.wp || Math.hypot(d.wp.x - p.x, d.wp.y - p.z) < 3) {
           const gx = groundIdx(p.x), gz = groundIdx(p.z);
           const onX = Math.abs(p.z - gz) < 8, onZ = Math.abs(p.x - gx) < 8;
           const tx = groundIdx(P.pos.x), tz = groundIdx(P.pos.z);
-          if (onX && onZ) { // at an intersection: step one cell toward the player
+          if (onX && onZ) {
             const ex = tx - gx, ez = tz - gz;
             if (Math.abs(ex) >= Math.abs(ez) && ex !== 0) d.wp = new THREE.Vector2(gx + Math.sign(ex) * CELL, gz);
             else if (ez !== 0) d.wp = new THREE.Vector2(gx, gz + Math.sign(ez) * CELL);
             else d.wp = new THREE.Vector2(P.pos.x, P.pos.z);
           } else if (onX) d.wp = new THREE.Vector2(Math.abs(P.pos.x - p.x) < CELL && Math.abs(P.pos.z - p.z) < 10 ? P.pos.x : groundIdx(p.x + Math.sign(dx) * 29), gz);
           else if (onZ) d.wp = new THREE.Vector2(gx, Math.abs(P.pos.z - p.z) < CELL && Math.abs(P.pos.x - p.x) < 10 ? P.pos.z : groundIdx(p.z + Math.sign(dz) * 29));
-          else d.wp = new THREE.Vector2(P.pos.x, P.pos.z); // open plaza
+          else d.wp = new THREE.Vector2(P.pos.x, P.pos.z);
           d.wp.x = Math.max(-BOUND + 4, Math.min(BOUND - 4, d.wp.x)); d.wp.y = Math.max(-BOUND + 4, Math.min(BOUND - 4, d.wp.y));
         }
         const wx = d.wp.x - p.x, wz = d.wp.y - p.z, wl = Math.hypot(wx, wz) || 1;
         mx = wx / wl; mz = wz / wl;
       }
-      // separation
+      // the Warden calls in darters
+      if (T.boss && state === 'play') {
+        d.summonT -= dt;
+        if (d.summonT <= 0 && drones.length < 22) { d.summonT = 9; for (const s of [-1, 1]) spawnDrone('darter', p.clone().add(new THREE.Vector3(s * 3.5, -2, 0))); burst(p, T.color, 30, 10); sfx.beep(160, 0.3, 'sawtooth', 0.2); }
+      }
       for (const o of drones) {
         if (o === d) continue;
-        const ox = p.x - o.g.position.x, oz = p.z - o.g.position.z, od = Math.hypot(ox, oz);
-        if (od < 4 && od > 0) { mx += ox / od * (4 - od) * 0.4; mz += oz / od * (4 - od) * 0.4; }
+        const ox = p.x - o.g.position.x, oz = p.z - o.g.position.z, od = Math.hypot(ox, oz), min = (T.r + o.T.r) * 1.6 + 1;
+        if (od < min && od > 0) { mx += ox / od * (min - od) * 0.3; mz += oz / od * (min - od) * 0.3; }
       }
-      p.x += mx * T.speed * dt; p.z += mz * T.speed * dt;
+      p.x += mx * speed * dt; p.z += mz * speed * dt;
       pushOut(p, T.r + 0.3, p.y - T.r);
-      p.y += (d.hover + Math.sin(t * 2 + d.ph) * 0.35 - p.y) * Math.min(1, dt * 2);
+      const hy = T.kamikaze && d.los ? eyeV.y : d.hover + Math.sin(t * 2 + d.ph) * 0.35;
+      p.y += (hy - p.y) * Math.min(1, dt * (T.kamikaze ? 4 : 2));
       d.g.rotation.y = Math.atan2(dx, dz);
-      d.ring.rotation.z = t * 3;
+      if (T.kamikaze) d.g.rotation.x = -Math.atan2(eyeV.y - p.y, dist) * 0.8;
+      for (const [ax, o, sp] of d.spin) o.rotation[ax] = t * sp;
       d.flash = Math.max(0, d.flash - dt);
       d.ringMat.color.setHex(d.flash > 0 ? 0xffffff : T.color);
     }
@@ -506,25 +627,25 @@ export function start(host, api) {
     const p = d.g.position, T = d.T;
     const lead = dist / T.bolt * 0.55;
     const aim = new THREE.Vector3(P.pos.x + P.vel.x * lead, P.pos.y + 1.2, P.pos.z + P.vel.z * lead);
-    const n = T.spread || 1;
+    const n = T.spread || 1, fan = T.boss ? 0.11 : 0.08;
     for (let i = 0; i < n; i++) {
       const dir = aim.clone().sub(p).normalize();
-      dir.x += (Math.random() - 0.5) * 0.05 + (i - (n - 1) / 2) * 0.08; dir.y += (Math.random() - 0.5) * 0.03; dir.normalize();
+      const side = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+      dir.addScaledVector(side, (i - (n - 1) / 2) * fan + (Math.random() - 0.5) * 0.05); dir.y += (Math.random() - 0.5) * 0.03; dir.normalize();
       const m = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: T.color }));
-      m.position.copy(p).addScaledVector(dir, T.r + 0.3); m.scale.set(1, 1, 3); m.lookAt(m.position.clone().add(dir));
+      m.position.copy(p).addScaledVector(dir, T.r + 0.3); m.scale.set(1, 1, 3); if (T.boss) m.scale.multiplyScalar(1.6); m.lookAt(m.position.clone().add(dir));
       scene.add(m); bolts.push({ m, v: dir.multiplyScalar(T.bolt), dmg: T.dmg, life: 4, from: p.clone() });
     }
-    if (dist < 40) sfx.beep(T === TYPES.heavy ? 180 : 320, 0.08, 'sawtooth', 0.08);
+    if (dist < 50) sfx.beep(T.boss ? 120 : T === TYPES.heavy ? 180 : 320, 0.08, 'sawtooth', 0.08);
   }
   function updateBolts(dt) {
     for (let i = bolts.length - 1; i >= 0; i--) {
       const b = bolts[i]; b.life -= dt;
       b.m.position.addScaledVector(b.v, dt);
       const q = b.m.position;
-      // distance to player capsule
       const cy = Math.max(P.pos.y + 0.3, Math.min(P.pos.y + 1.6, q.y));
       const hitP = (q.x - P.pos.x) ** 2 + (q.z - P.pos.z) ** 2 + (q.y - cy) ** 2 < 0.55 ** 2;
-      if (hitP && state === 'play') { hurt(b.dmg, b.from); }
+      if (hitP) hurt(b.dmg, b.from);
       if (hitP || b.life <= 0 || q.y < 0 || inBox(q)) { if (!hitP) burst(q, b.m.material.color, 5, 3); killMesh(b.m); b.m.material.dispose(); bolts.splice(i, 1); }
     }
   }
@@ -541,8 +662,8 @@ export function start(host, api) {
       let px = rx * S, py = rz * S; const l = Math.hypot(px, py); if (l > R - 8) { px *= (R - 8) / l; py *= (R - 8) / l; }
       c.fillStyle = col; c.beginPath(); c.arc(R + px, R + py, r, 0, 7); c.fill();
     };
-    pickups.forEach(p => plot(p.m.position.x, p.m.position.z, '#5dffb0', 5));
-    drones.forEach(d => plot(d.g.position.x, d.g.position.z, '#' + d.T.color.toString(16).padStart(6, '0'), d.type === 'heavy' ? 10 : 7));
+    pickups.forEach(p => plot(p.m.position.x, p.m.position.z, p.kind === 'hp' ? '#5dffb0' : '#ffd23f', 5));
+    drones.forEach(d => plot(d.g.position.x, d.g.position.z, '#' + d.T.color.toString(16).padStart(6, '0'), d.T.boss ? 14 : d.type === 'heavy' ? 10 : 7));
     c.fillStyle = '#e8ecff'; c.beginPath(); c.moveTo(R, R - 12); c.lineTo(R - 8, R + 8); c.lineTo(R + 8, R + 8); c.fill();
   }
 
@@ -552,21 +673,28 @@ export function start(host, api) {
     const t = now / 1000;
     if (kb.hit('Escape') || kb.hit('KeyP')) { if (state === 'play') pause(); else if (state === 'paused') resume(); }
     if (state === 'play') {
-      updatePlayer(dt);
+      updatePlayer(dt, t);
       if (breakT > 0) { breakT -= dt; if (breakT <= 0) nextWave(); }
       else {
         if (waveQueue.length) { spawnT -= dt; if (spawnT <= 0 && drones.length < 22) { spawnDrone(waveQueue.shift(), spawnPoint()); spawnT = 0.7; } }
-        else if (!drones.length) { const bonus = 250 * wave; score += bonus; P.hp = Math.min(100, P.hp + 15); say(`WAVE ${wave} CLEARED  +${bonus}`, 2.4); breakT = 4; sfx.pickup(); }
+        else if (!drones.length) { const bonus = 250 * wave; score += bonus; P.hp = Math.min(100, P.hp + 15); nadeCount = Math.min(MAX_NADES, nadeCount + 1); say(`WAVE ${wave} CLEARED  +${bonus}`, 2.4); breakT = 4; sfx.pickup(); }
       }
+      if (comboT > 0) { comboT -= dt; if (comboT <= 0) combo = 0; }
       for (let i = pickups.length - 1; i >= 0; i--) {
         const pk = pickups[i]; pk.t -= dt; pk.m.rotation.y = t * 2; pk.m.position.y = 1.2 + Math.sin(t * 3) * 0.2;
-        if (Math.hypot(pk.m.position.x - P.pos.x, pk.m.position.z - P.pos.z) < 1.6 && P.hp < 100) { P.hp = Math.min(100, P.hp + 25); sfx.pickup(); feedLine('Hull +25'); killMesh(pk.m); pickups.splice(i, 1); continue; }
+        const near = Math.hypot(pk.m.position.x - P.pos.x, pk.m.position.z - P.pos.z) < 1.8;
+        if (near && pk.kind === 'hp' && P.hp < 100) { P.hp = Math.min(100, P.hp + 25); sfx.pickup(); feedLine('Hull +25', '#5dffb0'); killMesh(pk.m); pickups.splice(i, 1); continue; }
+        if (near && pk.kind === 'nade' && nadeCount < MAX_NADES) { nadeCount++; sfx.pickup(); feedLine('Grenade +1', '#ffd23f'); killMesh(pk.m); pickups.splice(i, 1); continue; }
         if (pk.t <= 0) { killMesh(pk.m); pickups.splice(i, 1); }
       }
     }
-    if (state === 'play' || state === 'over') { updateDrones(dt, t); updateBolts(dt); }
+    if (state === 'play' || state === 'over') { updateDrones(dt, t); updateBolts(dt); updateNades(dt); }
     // fx
-    for (let i = tracers.length - 1; i >= 0; i--) { const tr = tracers[i]; tr.t += dt; tr.l.material.opacity = 1 - tr.t / 0.07; if (tr.t > 0.07) { scene.remove(tr.l); tr.l.geometry.dispose(); tr.l.material.dispose(); tracers.splice(i, 1); } }
+    for (let i = fxs.length - 1; i >= 0; i--) {
+      const f = fxs[i]; f.t += dt; const k = Math.min(1, f.t / f.life); f.tick(k);
+      if (k >= 1) { scene.remove(f.o); f.o.traverse(o => { if (o.geometry && o.geometry !== shockGeo && o.geometry !== beamGeo) o.geometry.dispose(); o.material?.dispose(); }); fxs.splice(i, 1); }
+    }
+    boomLight.intensity *= Math.exp(-dt * 9);
     for (let i = 0; i < SP; i++) {
       const s = sparks[i];
       if (s.life > 0) { s.life -= dt; s.v.y -= 14 * dt; s.p.addScaledVector(s.v, dt); if (s.life <= 0) s.p.y = -99; }
@@ -574,46 +702,45 @@ export function start(host, api) {
       const f = Math.max(0, Math.min(1, s.life * 3)); spCol[i * 3] = s.c.r * f; spCol[i * 3 + 1] = s.c.g * f; spCol[i * 3 + 2] = s.c.b * f;
     }
     spGeo.attributes.position.needsUpdate = true; spGeo.attributes.color.needsUpdate = true;
-    for (const tr of traffic) {
-      if (tr.alongX) { tr.m.position.x += tr.v * dt; if (Math.abs(tr.m.position.x) > 300) tr.m.position.x = -Math.sign(tr.v) * 300; }
-      else { tr.m.position.z += tr.v * dt; if (Math.abs(tr.m.position.z) > 300) tr.m.position.z = -Math.sign(tr.v) * 300; }
-    }
-    for (const s of signs) s.s.material.opacity = Math.sin(t * 13 + s.ph) > 0.97 ? 0.4 : 1;
-    beacons.forEach((b, i) => b.visible = Math.sin(t * 3 + i) > 0);
+    map.animate(t, dt);
 
     // HUD
     if (state !== 'menu') {
+      const wpn = WEAPONS[W.cur];
       $h('f-wave').textContent = Math.max(1, wave); $h('f-score').textContent = score.toLocaleString();
       $h('f-left').textContent = breakT > 0 ? 'NEXT WAVE INBOUND' : `${drones.length + waveQueue.length} HOSTILE`;
-      $h('f-ammo').textContent = ammo; $h('f-reload').textContent = reloadT > 0 ? 'RELOADING' : ammo <= 8 ? (isTouch ? 'LOW' : 'LOW · press R') : (isTouch ? '' : 'R to reload');
+      $h('f-combo').textContent = combo > 1 ? `x${Math.min(5, combo)} COMBO` : '';
+      $h('f-wname').textContent = `${W.cur === 'arc' ? '[1]' : '[2]'} ${wpn.name.toUpperCase()}`;
+      $h('f-ammo').textContent = W.ammo[W.cur]; $h('f-mag').textContent = ` / ${wpn.mag}`;
+      $h('f-nades').textContent = `GRENADES ${'●'.repeat(nadeCount)}${'○'.repeat(MAX_NADES - nadeCount)}`;
+      $h('f-reload').textContent = W.swapT > 0 ? 'SWITCHING' : W.reloadT > 0 ? 'RELOADING' : W.ammo[W.cur] / wpn.mag <= 0.27 ? (isTouch ? 'LOW' : 'LOW · press R') : '';
       $h('f-hp').style.transform = `scaleX(${P.hp / 100})`; $h('f-hp').style.background = P.hp < 30 ? 'var(--coral)' : 'var(--mint)';
-      const g = 6 + spread * 500;
+      if (boss) $h('f-boss').style.transform = `scaleX(${Math.max(0, boss.hp / boss.maxHp)})`;
+      const g = W.cur === 'rail' ? 3 : 6 + spread * 500;
       cl[0].style.top = (-g - 9) + 'px'; cl[1].style.top = g + 'px'; cl[2].style.left = (-g - 9) + 'px'; cl[3].style.left = g + 'px';
+      cl.forEach(i => { i.style.background = W.cur === 'rail' ? '#9fe9ff' : '#e8ecff'; });
       dmgFlash = Math.max(0, dmgFlash - dt); vign.style.opacity = Math.min(1, dmgFlash * 1.6 + (P.hp < 30 ? 0.25 : 0));
       if (hitm._t > 0) { hitm._t -= dt; if (hitm._t <= 0) hitm.style.opacity = 0; }
       if (dirInd._t > 0) { dirInd._t -= dt; if (dirInd._t <= 0) dirInd.style.opacity = 0; }
       if (centerT > 0) { centerT -= dt; if (centerT <= 0) center.textContent = ''; }
       drawRadar();
     }
-    if (state === 'menu') { cam.position.set(Math.sin(t * 0.08) * 40, 24, Math.cos(t * 0.08) * 40); cam.lookAt(0, 6, 0); }
+    hud.style.visibility = state === 'menu' ? 'hidden' : 'visible';
+    rig.visible = state !== 'menu';
+    if (state === 'menu') { cam.position.set(Math.sin(t * 0.08) * 58, 98, Math.cos(t * 0.08) * 58); cam.lookAt(0, 4, 0); }
     renderer.render(scene, cam);
   }
 
   function resize() { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
   addEventListener('resize', resize); resize();
   raf = requestAnimationFrame(frame);
-
-  ui = menu(host, {
-    title: 'Gridlock: City Ops',
-    body: `<p>You hold the plaza at the centre of Sector 7. Sentinel drones route in through the streets in waves. Use the barricades, keep moving, and grab green hull packs when they drop.</p>${controlsHTML()}`,
-    buttons: [['Deploy', begin], ['Exit to hub', () => api.exit(), true]],
-  });
+  setup();
 
   return {
     dispose() {
       cancelAnimationFrame(raf); kb.dispose();
       removeEventListener('resize', resize); removeEventListener('mousemove', onMove); removeEventListener('mouseup', onUp);
-      document.removeEventListener('pointerlockchange', onLockChange);
+      document.removeEventListener('pointerlockchange', onLockChange); document.removeEventListener('pointerlockerror', onLockErr);
       if (document.pointerLockElement) document.exitPointerLock();
       disposeScene(scene, renderer);
     },
@@ -622,7 +749,7 @@ export function start(host, api) {
 
 function controlsHTML() {
   return isTouch
-    ? `<div class="keys"><kbd>Left thumb</kbd><span>Move</span><kbd>Right thumb</kbd><span>Look</span><kbd>FIRE / JUMP / RELOAD</kbd><span>Buttons</span></div>`
-    : `<div class="keys"><kbd>Mouse</kbd><span>Look (click to capture)</span><kbd>Click</kbd><span>Fire (hold for auto)</span><kbd>W A S D</kbd><span>Move</span><kbd>Shift</kbd><span>Sprint</span><kbd>Space</kbd><span>Jump</span><kbd>R</kbd><span>Reload</span><kbd>Arrow keys</kbd><span>Look without the mouse</span><kbd>Esc</kbd><span>Pause</span></div>`;
+    ? `<div class="keys"><kbd>Left thumb</kbd><span>Move</span><kbd>Right thumb</kbd><span>Look</span><kbd>FIRE / JUMP / RELOAD</kbd><span>Right buttons</span><kbd>SWAP / NADE</kbd><span>Switch weapon, throw grenade</span></div>`
+    : `<div class="keys"><kbd>Mouse</kbd><span>Look (click to capture)</span><kbd>Click</kbd><span>Fire (hold for auto)</span><kbd>W A S D</kbd><span>Move</span><kbd>Shift</kbd><span>Sprint</span><kbd>Space</kbd><span>Jump</span><kbd>1 / 2 / Q / wheel</kbd><span>Arc Rifle / Rail Lance</span><kbd>G / right-click</kbd><span>Grenade</span><kbd>R</kbd><span>Reload</span><kbd>Arrow keys</kbd><span>Look without the mouse</span><kbd>Esc</kbd><span>Pause</span></div>`;
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

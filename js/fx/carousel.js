@@ -2,8 +2,8 @@
 import { $, watch, loop, reduced } from './util.js';
 
 export const GAMES = [
-  { id: 'kart', title: 'Neon Drift GP', genre: 'Kart racing', desc: 'Six karts, one neon circuit, three laps. Drift through corners to charge a boost.', art: 'kart', live: 1204, play: true },
-  { id: 'fps', title: 'Gridlock: City Ops', genre: 'Arena shooter', desc: 'Hold a night city block against waves of sentinel drones. One life, endless waves.', art: 'city', live: 877, play: true },
+  { id: 'kart', title: 'Neon Drift GP', genre: 'Kart racing', desc: 'Six karts, two circuits, three laps. Drift to charge a boost, fly off crests, drop mines.', art: 'kart', live: 1204, play: true },
+  { id: 'fps', title: 'Gridlock: City Ops', genre: 'Arena shooter', desc: 'Hold the plaza against drone waves on two maps. Rifle, rail lance, grenades, and a boss every fifth wave.', art: 'city', live: 877, play: true },
   { id: 'golf', title: 'Orbital Golf', genre: 'Physics · 1–4', desc: 'Putt around small planets and slingshot past their moons.', art: 'lock', soon: 'In the hangar' },
   { id: 'tide', title: 'Tide Runner', genre: 'Endless runner', desc: 'Outrun a rising sea of static across a collapsing skyline.', art: 'lock', soon: 'In the hangar' },
   { id: 'chess', title: 'Signal Chess', genre: 'Strategy · 1v1', desc: 'Chess where every piece moves on a fifteen-second pulse.', art: 'lock', soon: 'In the hangar' },

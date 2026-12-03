@@ -25,7 +25,7 @@ export function menu(host, { title, body = '', buttons = [] }) {
     const b = el('button', 'btn' + (ghost ? ' ghost' : ''), label, acts); b.type = 'button';
     b.addEventListener('click', e => { e.stopPropagation(); fn(); });
   });
-  setTimeout(() => acts.querySelector('button')?.focus(), 30);
+  setTimeout(() => acts.querySelector('button')?.focus({ preventScroll: true }), 30);
   return { root: m, close() { m.remove(); } };
 }
 

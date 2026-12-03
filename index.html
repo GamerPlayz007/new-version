@@ -296,6 +296,15 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;
 .gmenu td{padding:6px 4px;border-bottom:1px solid var(--line)}
 .gmenu td:last-child{text-align:right}
 .gmenu tr.you td{color:var(--signal)}
+.gmenu .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.gmenu .opt{display:flex;flex-direction:column;gap:6px;text-align:left;padding:14px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-family:var(--body);color:var(--ice)}
+.gmenu .opt b{font-family:var(--display);font-weight:400;font-size:.95rem}
+.gmenu .opt span{color:var(--mute);font-size:.82rem;line-height:1.4}
+.gmenu .opt em{font-style:normal;font-family:var(--mono);font-size:.72rem;color:var(--signal)}
+.gmenu .opt[aria-pressed="true"],.gmenu .chip[aria-pressed="true"]{border-color:var(--signal);box-shadow:inset 0 0 0 1px var(--signal)}
+.gmenu .chips{display:flex;gap:8px;flex-wrap:wrap}
+.gmenu .chip{font-family:var(--mono);font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;padding:8px 14px;border:1px solid var(--line);background:transparent;cursor:pointer}
+.gmenu .box{max-width:620px;width:min(620px,100%)}
 .gx{position:absolute;top:max(14px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:6;pointer-events:auto;background:rgba(3,6,31,.6);border:1px solid var(--line);font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;padding:7px 12px;cursor:pointer;text-transform:uppercase}
 .touchpad{position:absolute;inset:auto 0 0 0;display:none;justify-content:space-between;padding:0 var(--gutter-r) max(20px,env(safe-area-inset-bottom,0px)) var(--gutter);pointer-events:none;z-index:4}
 .touchpad.on{display:flex}

@@ -14,10 +14,43 @@ Then open http://localhost:8000. It also works as-is on GitHub Pages.
 
 ## Games
 
-| Game | File | Controls |
-| --- | --- | --- |
-| **Neon Drift GP**: kart racing, 6 karts, 3 laps, drift boosts, items (Turbo / Pulse / Shield) | `js/games/kart.js` | W/S or ↑/↓ drive, A/D or ←/→ steer, Space/Shift drift, E item, Esc pause |
-| **Gridlock: City Ops**: first-person wave shooter in a night city | `js/games/fps.js` | Mouse look (click to capture), click fire, WASD move, Shift sprint, Space jump, R reload, arrow keys look |
+### Neon Drift GP (`js/games/kart.js`, tracks in `js/games/kart-tracks.js`)
+
+Kart racing against five AI karts, three laps.
+
+- **Tracks:** *Chroma Circuit* (night city loop with a hill crest, a hex tunnel, grandstands and neon trees) and *Skyline Loop* (a dusk figure-eight over the water with a suspension bridge and a crossover).
+- **Classes:** Rookie, Pro and Elite set AI pace and how often rivals use items.
+- **Driving:** drift to charge a three-stage boost, rocket start on the green light, boost pads, and jumps off crests with a BIG AIR boost on long hangs.
+- **Items:** Turbo, Pulse (hits the kart ahead), Shield and Mine.
+- Best lap is saved per track.
+
+| Key | Action |
+| --- | --- |
+| W/S or ↑/↓ | Drive / brake |
+| A/D or ←/→ | Steer |
+| Space or Shift | Drift |
+| E | Use item |
+| Esc | Pause (restart, change track) |
+
+### Gridlock: City Ops (`js/games/fps.js`, maps in `js/games/fps-maps.js`)
+
+First-person wave shooter. Hold the plaza while drones route in through the streets.
+
+- **Maps:** *Sector 7* (night downtown with storefronts, neon signs, plaza screens, a monorail, parked hover cars and steam vents) and *Dockyard* (container stacks, moving gantry cranes, a moored freighter).
+- **Weapons:** Arc Rifle (automatic) and Rail Lance (slow, heavy, pierces every drone in a line), plus up to three grenades.
+- **Drones:** Scout, Sentinel, Darter (kamikaze), Heavy, and a **Warden** boss every fifth wave that calls in darters.
+- Hit the glowing eye for double damage. Quick kills build a combo multiplier up to x5. Best score is saved per map.
+
+| Key | Action |
+| --- | --- |
+| Mouse (click to capture) | Look |
+| Click | Fire |
+| W A S D, Shift, Space | Move, sprint, jump |
+| 1 / 2 / Q / mouse wheel | Arc Rifle / Rail Lance |
+| G or right-click | Throw grenade |
+| R | Reload |
+| Arrow keys | Look without the mouse |
+| Esc | Pause (restart, change map) |
 
 Both games have on-screen touch controls on phones and tablets. Scores, your callsign and your kart color are saved in `localStorage`.
 
@@ -43,6 +76,8 @@ index.html          page markup + all CSS
 js/main.js          boots every effect, wires the Play buttons
 js/games/shell.js   opens/closes a game with the hyperspace warp
 js/games/common.js  shared renderer, menus, input, touch pad helpers
+js/games/kart*.js   kart race + track builder
+js/games/fps*.js    shooter + map builder
 js/kart-model.js    the KX-7 kart (garage + race)
 js/store.js         localStorage saves
 js/sfx.js           synthesized sound effects (Web Audio)
